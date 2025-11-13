@@ -1,7 +1,7 @@
-
 from flask import Flask, render_template, request, send_file, flash
 from werkzeug.utils import secure_filename
-import pandas as pd
+from openpyxl import Workbook
+from openpyxl.styles import Font, Alignment
 import os
 import pdfplumber
 import re
@@ -161,22 +161,6 @@ def extraer_datos_completos_factura(pdf_path):
     
     return datos_completos
 
-def cargar_datos():
-    """Lee todos los Excels de la carpeta data y los combina"""
-    all_data = []
-    for file in os.listdir(DATA_FOLDER):
-        if file.endswith(".xlsx"):
-            try:
-                df = pd.read_excel(os.path.join(DATA_FOLDER, file))
-                df["Archivo"] = file
-                all_data.append(df)
-            except Exception as e:
-                print(f"Error leyendo {file}: {e}")
-    
-    if all_data:
-        return pd.concat(all_data, ignore_index=True)
-    return pd.DataFrame()
-
 # 📌 Ruta principal
 @app.route("/")
 def home():
@@ -260,14 +244,43 @@ def upload_pdf():
                 }
                 filas_data.append(fila)
 
-            df_final = pd.DataFrame(filas_data)
-
-            if not df_final.empty:
+            # CREAR EXCEL CON OPENPYXL (SIN PANDAS)
+            if filas_data:
                 excel_path = os.path.join(UPLOAD_FOLDER, f"factura_resumen_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx")
                 
-                # Guardar en una sola tabla
-                with pd.ExcelWriter(excel_path, engine='openpyxl') as writer:
-                    df_final.to_excel(writer, sheet_name="Resumen_Factura", index=False)
+                # Crear Excel manualmente con openpyxl
+                wb = Workbook()
+                ws = wb.active
+                ws.title = "Resumen_Factura"
+                
+                # Agregar encabezados
+                headers = list(filas_data[0].keys())
+                ws.append(headers)
+                
+                # Estilo para encabezados
+                for cell in ws[1]:
+                    cell.font = Font(bold=True)
+                    cell.alignment = Alignment(horizontal='center')
+                
+                # Agregar datos
+                for fila in filas_data:
+                    ws.append(list(fila.values()))
+                
+                # Ajustar ancho de columnas
+                for column in ws.columns:
+                    max_length = 0
+                    column_letter = column[0].column_letter
+                    for cell in column:
+                        try:
+                            if len(str(cell.value)) > max_length:
+                                max_length = len(str(cell.value))
+                        except:
+                            pass
+                    adjusted_width = (max_length + 2)
+                    ws.column_dimensions[column_letter].width = adjusted_width
+                
+                # Guardar archivo
+                wb.save(excel_path)
                 
                 flash('✅ Datos extraídos exitosamente en una tabla', 'success')
                 return send_file(excel_path, as_attachment=True)
@@ -275,5 +288,6 @@ def upload_pdf():
                 flash('⚠️ No se encontraron datos válidos en el PDF', 'error')
 
     return render_template("upload_pdf.html")
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000, debug=True)
