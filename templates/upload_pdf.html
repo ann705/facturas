@@ -2,44 +2,68 @@
 <html lang="es">
 <head>
     <meta charset="UTF-8">
-    <title>Procesar Facturas</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Procesar Factura PDF</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        .container { max-width: 800px; }
+        .upload-area { 
+            border: 2px dashed #ccc; 
+            padding: 40px; 
+            text-align: center;
+            border-radius: 10px;
+            margin: 20px 0;
+        }
+        .upload-area:hover {
+            border-color: #0d6efd;
+            background-color: #f8f9fa;
+        }
+    </style>
 </head>
-<body class="container mt-4">
-    <div class="d-flex justify-content-between align-items-center">
-        <h1>📄 Procesar Facturas</h1>
-        <a href="/" class="btn btn-outline-primary">🏠 Inicio</a>
+<body>
+    <div class="container mt-5">
+        <h1 class="text-center mb-4">📄 Procesador de Facturas PDF</h1>
+        
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                {% for category, message in messages %}
+                    <div class="alert alert-{{ 'danger' if category == 'error' else 'success' }} alert-dismissible fade show" role="alert">
+                        {{ message }}
+                        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                    </div>
+                {% endfor %}
+            {% endif %}
+        {% endwith %}
+
+        <div class="card">
+            <div class="card-header bg-primary text-white">
+                <h5 class="mb-0">Subir Factura PDF</h5>
+            </div>
+            <div class="card-body">
+                <form method="POST" enctype="multipart/form-data">
+                    <div class="upload-area">
+                        <input type="file" name="pdf" accept=".pdf" class="form-control" required>
+                        <div class="mt-3">
+                            <small class="text-muted">Formatos permitidos: PDF</small>
+                        </div>
+                    </div>
+                    <div class="mt-3">
+                        <button type="submit" class="btn btn-success btn-lg">
+                            📊 Procesar Factura
+                        </button>
+                        <a href="/" class="btn btn-secondary btn-lg">🏠 Inicio</a>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <div class="mt-4">
+            <div class="alert alert-info">
+                <h6>📋 Estructura del Excel generado:</h6>
+            </div>
+        </div>
     </div>
 
-    {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
-            {% for category, message in messages %}
-                <div class="alert alert-{{ 'danger' if category == 'error' else 'success' }} alert-dismissible fade show mt-3" role="alert">
-                    {{ message }}
-                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-                </div>
-            {% endfor %}
-        {% endif %}
-    {% endwith %}
-
-    <div class="card mt-4">
-        <div class="card-header bg-primary text-white">
-            <h5 class="mb-0">Subir Factura en PDF</h5>
-        </div>
-        <div class="card-body">
-            <form method="POST" enctype="multipart/form-data">
-                <div class="mb-3">
-                    <label for="pdf" class="form-label">Seleccionar archivo PDF:</label>
-                    <input type="file" name="pdf" accept="application/pdf" class="form-control" required>
-                    <div class="form-text">Formatos aceptados: .pdf</div>
-                </div>
-                <button type="submit" class="btn btn-success btn-lg">
-                    📤 Procesar Factura
-                </button>
-            </form>
-        </div>
-    </div>
-
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>
