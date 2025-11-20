@@ -6,6 +6,8 @@ import os
 import pdfplumber
 import re
 from datetime import datetime
+import tempfile
+from io import BytesIO
 
 app = Flask(__name__)
 app.secret_key = 'clave'
@@ -371,7 +373,7 @@ def extraer_datos_completos_factura(pdf_path):
 def home():
     return render_template("home.html")
 
-# 📄 Procesar PDF
+# 📄 Procesar PDF - VERSIÓN COMPATIBLE CON RENDER
 @app.route("/upload-pdf", methods=["GET", "POST"])
 def upload_pdf():
     if request.method == "POST":
@@ -385,216 +387,242 @@ def upload_pdf():
             return render_template("upload_pdf.html")
 
         if file and allowed_file(file.filename):
-            filename = secure_filename(file.filename)
-            filepath = os.path.join(UPLOAD_FOLDER, filename)
-            file.save(filepath)
+            # Usar archivo temporal en lugar de carpeta uploads (Render no tiene almacenamiento persistente)
+            with tempfile.NamedTemporaryFile(delete=False, suffix='.pdf') as tmp_pdf:
+                file.save(tmp_pdf.name)
+                filepath = tmp_pdf.name
 
-            # Extraer datos del PDF
-            datos_factura = extraer_datos_completos_factura(filepath)
+            try:
+                # Extraer datos del PDF
+                datos_factura = extraer_datos_completos_factura(filepath)
 
-            # EXTRAER TODOS LOS SERVICIOS POR TABLAS/CATEGORÍAS
-            servicios_por_categoria = extraer_todos_los_servicios_por_tablas(filepath)
+                # EXTRAER TODOS LOS SERVICIOS POR TABLAS/CATEGORÍAS
+                servicios_por_categoria = extraer_todos_los_servicios_por_tablas(filepath)
+                
+                # CREAR EXCEL EN MEMORIA
+                if servicios_por_categoria or datos_factura['informacion_general']:
+                    excel_buffer = crear_excel_en_memoria(datos_factura, servicios_por_categoria)
+                    
+                    flash(f'✅ Factura procesada: {len(servicios_por_categoria)} categorías con {sum(len(s) for s in servicios_por_categoria.values())} servicios', 'success')
+                    return send_file(
+                        excel_buffer,
+                        as_attachment=True,
+                        download_name=f"factura_detallada_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                    )
+                else:
+                    flash('⚠️ No se encontraron datos válidos en el PDF', 'error')
+
+            except Exception as e:
+                flash(f'Error al procesar el PDF: {str(e)}', 'error')
+                print(f"Error: {e}")
             
-            # CREAR EXCEL CON ESTRUCTURA DE TABLAS
-            if servicios_por_categoria or datos_factura['informacion_general']:
-                excel_path = os.path.join(UPLOAD_FOLDER, f"factura_detallada_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx")
-                
-                wb = Workbook()
-                ws = wb.active
-                ws.title = "Factura_Detallada"
-                
-                info_general = datos_factura['informacion_general']
-                impuestos = datos_factura['impuestos']
-                
-                # 🔷 SECCIÓN 1: CUADRO DE RESUMEN (4 filas)
-                ws.append(['RESUMEN DE FACTURA', '', '', '', ''])
-                ws.append(['Factura Electrónica:', info_general.get('FACTURA_ELECTRONICA', 'No encontrado'), '', '', ''])
-                ws.append(['Fecha Corte:', info_general.get('FECHA_CORTE_NOVEDADES', 'No encontrado'), 'Total IVA:', impuestos.get('TOTAL_IVA', 'No encontrado'), ''])
-                ws.append(['Total a Pagar:', info_general.get('TOTAL_A_PAGAR', 'No encontrado'), 'Rete ICA:', impuestos.get('TOTAL_RETE_ICA', 'No encontrado'), ''])
-                
-                # 🔷 ESPACIO EN BLANCO
-                ws.append(['', '', '', '', ''])
-                ws.append(['', '', '', '', ''])
-                
-                # 🔷 SECCIÓN 2: SERVICIOS POR CATEGORÍAS/TABLAS - CON ORDEN ESPECÍFICO
-                total_general = 0
-                
-                # ORDEN ESPECÍFICO DE CATEGORÍAS (como aparecen en el PDF)
-                orden_categorias = [
-                    'IP DATA',
-                    'IP DATA EXTRANET LOCAL', 
-                    'IP DATA INTRANET LOCAL',
-                    'INTERNET',
-                    'FIREWALL COMCEL',
-                    'INTERNET DEDICADO COMCEL',
-                    'PAQUETE HOSTING',
-                    'MPLS',
-                    'MPLS EXTRANET LOCAL',
-                    'MPLS INTRANET DOMESTIC',
-                    'MPLS INTRANET LOCAL',
-                    'OTROS',
-                    'ALIANZAS',
-                    'CLARO CLOUD',
-                    'COMCEL IP DATA SERVICES - EXTRANET - LOCAL',
-                    'E-BUSINESS DEDICATED LEVEL 1',
-                    'E-BUSINESS DEDICATED LEVEL 2', 
-                    'E-BUSINESS WEB DEVELOPMENT',
-                    'LAN/WAN ADMINISTRADA',
-                    'PBX ADMINISTRADA',
-                    'PL ETHERNET',
-                    'SERVICIOS ESPECIALES DATACENTER',
-                    'VIDEOCONFERENCIA',
-                    'DETALLE CLOUD'  # ¡ÚLTIMO como en el PDF!
-                ]
-                
-                # Primero procesar las categorías en orden específico
-                categorias_procesadas = set()
-                
-                for categoria_ordenada in orden_categorias:
-                    if categoria_ordenada in servicios_por_categoria and servicios_por_categoria[categoria_ordenada]:
-                        servicios = servicios_por_categoria[categoria_ordenada]
-                        categorias_procesadas.add(categoria_ordenada)
-                        
-                        # 🔹 ENCABEZADO DE CATEGORÍA
-                        ws.append([categoria_ordenada, '', '', '', ''])
-                        
-                        # 🔹 ENCABEZADOS DE COLUMNAS
-                        ws.append(['CODIGO', 'DESCRIPCION', 'DESDE', 'HASTA', 'SUBTOTAL$'])
-                        
-                        # 🔹 SERVICIOS DE ESTA CATEGORÍA
-                        subtotal_categoria = 0
-                        for servicio in servicios:
-                            ws.append([
-                                servicio['CODIGO'],
-                                servicio['DESCRIPCION'],
-                                servicio['DESDE'],  # ⬅️ Puede estar vacío
-                                servicio['HASTA'],  # ⬅️ Puede estar vacío
-                                servicio['SUBTOTAL$']
-                            ])
-                            
-                            # Calcular subtotales
-                            valor_str = servicio['SUBTOTAL$'].replace('$', '').replace(',', '')
-                            try:
-                                subtotal_categoria += float(valor_str)
-                                total_general += float(valor_str)
-                            except ValueError:
-                                continue
-                        
-                        # 🔹 SUBTOTAL DE CATEGORÍA
-                        nombre_corto = categoria_ordenada.split()[0] if categoria_ordenada.split() else categoria_ordenada
-                        ws.append(['', f'SUBTOTAL {nombre_corto}', '', '', f"${subtotal_categoria:,.2f}"])
-                        
-                        # 🔹 ESPACIO ENTRE CATEGORÍAS
-                        ws.append(['', '', '', '', ''])
-                
-                # Luego procesar cualquier categoría que no esté en la lista ordenada
-                for categoria, servicios in servicios_por_categoria.items():
-                    if categoria not in categorias_procesadas and servicios:
-                        # 🔹 ENCABEZADO DE CATEGORÍA
-                        ws.append([categoria, '', '', '', ''])
-                        
-                        # 🔹 ENCABEZADOS DE COLUMNAS
-                        ws.append(['CODIGO', 'DESCRIPCION', 'DESDE', 'HASTA', 'SUBTOTAL$'])
-                        
-                        # 🔹 SERVICIOS DE ESTA CATEGORÍA
-                        subtotal_categoria = 0
-                        for servicio in servicios:
-                            ws.append([
-                                servicio['CODIGO'],
-                                servicio['DESCRIPCION'],
-                                servicio['DESDE'],  # ⬅️ Puede estar vacío
-                                servicio['HASTA'],  # ⬅️ Puede estar vacío
-                                servicio['SUBTOTAL$']
-                            ])
-                            
-                            # Calcular subtotales
-                            valor_str = servicio['SUBTOTAL$'].replace('$', '').replace(',', '')
-                            try:
-                                subtotal_categoria += float(valor_str)
-                                total_general += float(valor_str)
-                            except ValueError:
-                                continue
-                        
-                        # 🔹 SUBTOTAL DE CATEGORÍA
-                        nombre_corto = categoria.split()[0] if categoria.split() else categoria
-                        ws.append(['', f'SUBTOTAL {nombre_corto}', '', '', f"${subtotal_categoria:,.2f}"])
-                        
-                        # 🔹 ESPACIO ENTRE CATEGORÍAS
-                        ws.append(['', '', '', '', ''])
-                
-                # 🔷 SECCIÓN 3: TOTAL GENERAL
-                ws.append(['', 'TOTAL GENERAL', '', '', f"${total_general:,.2f}"])
-                
-                # 🎨 APLICAR ESTILOS MEJORADOS
-                
-                # Estilo para el RESUMEN
-                for row in range(1, 5):
-                    for cell in ws[row]:
-                        cell.font = Font(bold=True)
-                        if row == 1:
-                            cell.fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
-                            cell.font = Font(bold=True, color="FFFFFF", size=14)
-                            cell.alignment = Alignment(horizontal='center')
-                
-                # Aplicar estilos a categorías y servicios
-                fila_actual = 7  # Después del resumen y espacios
-                
-                # Recorrer en el mismo orden que agregamos las categorías
-                categorias_para_estilos = []
-                
-                # Primero las categorías ordenadas
-                for categoria_ordenada in orden_categorias:
-                    if categoria_ordenada in servicios_por_categoria and servicios_por_categoria[categoria_ordenada]:
-                        categorias_para_estilos.append(categoria_ordenada)
-                
-                # Luego las categorías no ordenadas
-                for categoria in servicios_por_categoria.keys():
-                    if categoria not in orden_categorias and servicios_por_categoria[categoria]:
-                        categorias_para_estilos.append(categoria)
-                
-                for categoria in categorias_para_estilos:
-                    servicios = servicios_por_categoria[categoria]
-                    if servicios:
-                        # Estilo para encabezado de categoría
-                        for cell in ws[fila_actual]:
-                            cell.font = Font(bold=True, size=12, color="FFFFFF")
-                            cell.fill = PatternFill(start_color="70AD47", end_color="70AD47", fill_type="solid")
-                        fila_actual += 1
-                        
-                        # Estilo para encabezados de columnas
-                        for cell in ws[fila_actual]:
-                            cell.font = Font(bold=True, color="FFFFFF")
-                            cell.fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
-                            cell.alignment = Alignment(horizontal='center')
-                        fila_actual += 1
-                        
-                        # Saltar filas de servicios
-                        fila_actual += len(servicios)
-                        
-                        # Estilo para subtotal de categoría
-                        for cell in ws[fila_actual]:
-                            cell.font = Font(bold=True)
-                            cell.fill = PatternFill(start_color="E2EFDA", end_color="E2EFDA", fill_type="solid")
-                        fila_actual += 2  # +1 para subtotal, +1 para el espacio
-                
-                # Estilo para TOTAL GENERAL
-                for cell in ws[ws.max_row]:
-                    cell.font = Font(bold=True, size=12)
-                    cell.fill = PatternFill(start_color="FFCC99", end_color="FFCC99", fill_type="solid")
-                
-                # Ajustar ancho de columnas
-                column_widths = {'A': 15, 'B': 60, 'C': 12, 'D': 12, 'E': 15}
-                for col, width in column_widths.items():
-                    ws.column_dimensions[col].width = width
-                
-                wb.save(excel_path)
-                
-                flash(f'✅ Factura procesada: {len(servicios_por_categoria)} categorías con {sum(len(s) for s in servicios_por_categoria.values())} servicios', 'success')
-                return send_file(excel_path, as_attachment=True)
-            else:
-                flash('⚠️ No se encontraron datos válidos en el PDF', 'error')
+            finally:
+                # Limpiar archivo temporal
+                if os.path.exists(filepath):
+                    os.unlink(filepath)
 
     return render_template("upload_pdf.html")
 
+def crear_excel_en_memoria(datos_factura, servicios_por_categoria):
+    """Crea el Excel en memoria sin guardar archivos físicos"""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Factura_Detallada"
+    
+    info_general = datos_factura['informacion_general']
+    impuestos = datos_factura['impuestos']
+    
+    # 🔷 SECCIÓN 1: CUADRO DE RESUMEN (4 filas)
+    ws.append(['RESUMEN DE FACTURA', '', '', '', ''])
+    ws.append(['Factura Electrónica:', info_general.get('FACTURA_ELECTRONICA', 'No encontrado'), '', '', ''])
+    ws.append(['Fecha Corte:', info_general.get('FECHA_CORTE_NOVEDADES', 'No encontrado'), 'Total IVA:', impuestos.get('TOTAL_IVA', 'No encontrado'), ''])
+    ws.append(['Total a Pagar:', info_general.get('TOTAL_A_PAGAR', 'No encontrado'), 'Rete ICA:', impuestos.get('TOTAL_RETE_ICA', 'No encontrado'), ''])
+    
+    # 🔷 ESPACIO EN BLANCO
+    ws.append(['', '', '', '', ''])
+    ws.append(['', '', '', '', ''])
+    
+    # 🔷 SECCIÓN 2: SERVICIOS POR CATEGORÍAS/TABLAS - CON ORDEN ESPECÍFICO
+    total_general = 0
+    
+    # ORDEN ESPECÍFICO DE CATEGORÍAS (como aparecen en el PDF)
+    orden_categorias = [
+        'IP DATA',
+        'IP DATA EXTRANET LOCAL', 
+        'IP DATA INTRANET LOCAL',
+        'INTERNET',
+        'FIREWALL COMCEL',
+        'INTERNET DEDICADO COMCEL',
+        'PAQUETE HOSTING',
+        'MPLS',
+        'MPLS EXTRANET LOCAL',
+        'MPLS INTRANET DOMESTIC',
+        'MPLS INTRANET LOCAL',
+        'OTROS',
+        'ALIANZAS',
+        'CLARO CLOUD',
+        'COMCEL IP DATA SERVICES - EXTRANET - LOCAL',
+        'E-BUSINESS DEDICATED LEVEL 1',
+        'E-BUSINESS DEDICATED LEVEL 2', 
+        'E-BUSINESS WEB DEVELOPMENT',
+        'LAN/WAN ADMINISTRADA',
+        'PBX ADMINISTRADA',
+        'PL ETHERNET',
+        'SERVICIOS ESPECIALES DATACENTER',
+        'VIDEOCONFERENCIA',
+        'DETALLE CLOUD'  # ¡ÚLTIMO como en el PDF!
+    ]
+    
+    # Primero procesar las categorías en orden específico
+    categorias_procesadas = set()
+    
+    for categoria_ordenada in orden_categorias:
+        if categoria_ordenada in servicios_por_categoria and servicios_por_categoria[categoria_ordenada]:
+            servicios = servicios_por_categoria[categoria_ordenada]
+            categorias_procesadas.add(categoria_ordenada)
+            
+            # 🔹 ENCABEZADO DE CATEGORÍA
+            ws.append([categoria_ordenada, '', '', '', ''])
+            
+            # 🔹 ENCABEZADOS DE COLUMNAS
+            ws.append(['CODIGO', 'DESCRIPCION', 'DESDE', 'HASTA', 'SUBTOTAL$'])
+            
+            # 🔹 SERVICIOS DE ESTA CATEGORÍA
+            subtotal_categoria = 0
+            for servicio in servicios:
+                ws.append([
+                    servicio['CODIGO'],
+                    servicio['DESCRIPCION'],
+                    servicio['DESDE'],  # ⬅️ Puede estar vacío
+                    servicio['HASTA'],  # ⬅️ Puede estar vacío
+                    servicio['SUBTOTAL$']
+                ])
+                
+                # Calcular subtotales
+                valor_str = servicio['SUBTOTAL$'].replace('$', '').replace(',', '')
+                try:
+                    subtotal_categoria += float(valor_str)
+                    total_general += float(valor_str)
+                except ValueError:
+                    continue
+            
+            # 🔹 SUBTOTAL DE CATEGORÍA
+            nombre_corto = categoria_ordenada.split()[0] if categoria_ordenada.split() else categoria_ordenada
+            ws.append(['', f'SUBTOTAL {nombre_corto}', '', '', f"${subtotal_categoria:,.2f}"])
+            
+            # 🔹 ESPACIO ENTRE CATEGORÍAS
+            ws.append(['', '', '', '', ''])
+    
+    # Luego procesar cualquier categoría que no esté en la lista ordenada
+    for categoria, servicios in servicios_por_categoria.items():
+        if categoria not in categorias_procesadas and servicios:
+            # 🔹 ENCABEZADO DE CATEGORÍA
+            ws.append([categoria, '', '', '', ''])
+            
+            # 🔹 ENCABEZADOS DE COLUMNAS
+            ws.append(['CODIGO', 'DESCRIPCION', 'DESDE', 'HASTA', 'SUBTOTAL$'])
+            
+            # 🔹 SERVICIOS DE ESTA CATEGORÍA
+            subtotal_categoria = 0
+            for servicio in servicios:
+                ws.append([
+                    servicio['CODIGO'],
+                    servicio['DESCRIPCION'],
+                    servicio['DESDE'],  # ⬅️ Puede estar vacío
+                    servicio['HASTA'],  # ⬅️ Puede estar vacío
+                    servicio['SUBTOTAL$']
+                ])
+                
+                # Calcular subtotales
+                valor_str = servicio['SUBTOTAL$'].replace('$', '').replace(',', '')
+                try:
+                    subtotal_categoria += float(valor_str)
+                    total_general += float(valor_str)
+                except ValueError:
+                    continue
+            
+            # 🔹 SUBTOTAL DE CATEGORÍA
+            nombre_corto = categoria.split()[0] if categoria.split() else categoria
+            ws.append(['', f'SUBTOTAL {nombre_corto}', '', '', f"${subtotal_categoria:,.2f}"])
+            
+            # 🔹 ESPACIO ENTRE CATEGORÍAS
+            ws.append(['', '', '', '', ''])
+    
+    # 🔷 SECCIÓN 3: TOTAL GENERAL
+    ws.append(['', 'TOTAL GENERAL', '', '', f"${total_general:,.2f}"])
+    
+    # 🎨 APLICAR ESTILOS MEJORADOS
+    
+    # Estilo para el RESUMEN
+    for row in range(1, 5):
+        for cell in ws[row]:
+            cell.font = Font(bold=True)
+            if row == 1:
+                cell.fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
+                cell.font = Font(bold=True, color="FFFFFF", size=14)
+                cell.alignment = Alignment(horizontal='center')
+    
+    # Aplicar estilos a categorías y servicios
+    fila_actual = 7  # Después del resumen y espacios
+    
+    # Recorrer en el mismo orden que agregamos las categorías
+    categorias_para_estilos = []
+    
+    # Primero las categorías ordenadas
+    for categoria_ordenada in orden_categorias:
+        if categoria_ordenada in servicios_por_categoria and servicios_por_categoria[categoria_ordenada]:
+            categorias_para_estilos.append(categoria_ordenada)
+    
+    # Luego las categorías no ordenadas
+    for categoria in servicios_por_categoria.keys():
+        if categoria not in orden_categorias and servicios_por_categoria[categoria]:
+            categorias_para_estilos.append(categoria)
+    
+    for categoria in categorias_para_estilos:
+        servicios = servicios_por_categoria[categoria]
+        if servicios:
+            # Estilo para encabezado de categoría
+            for cell in ws[fila_actual]:
+                cell.font = Font(bold=True, size=12, color="FFFFFF")
+                cell.fill = PatternFill(start_color="70AD47", end_color="70AD47", fill_type="solid")
+            fila_actual += 1
+            
+            # Estilo para encabezados de columnas
+            for cell in ws[fila_actual]:
+                cell.font = Font(bold=True, color="FFFFFF")
+                cell.fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
+                cell.alignment = Alignment(horizontal='center')
+            fila_actual += 1
+            
+            # Saltar filas de servicios
+            fila_actual += len(servicios)
+            
+            # Estilo para subtotal de categoría
+            for cell in ws[fila_actual]:
+                cell.font = Font(bold=True)
+                cell.fill = PatternFill(start_color="E2EFDA", end_color="E2EFDA", fill_type="solid")
+            fila_actual += 2  # +1 para subtotal, +1 para el espacio
+    
+    # Estilo para TOTAL GENERAL
+    for cell in ws[ws.max_row]:
+        cell.font = Font(bold=True, size=12)
+        cell.fill = PatternFill(start_color="FFCC99", end_color="FFCC99", fill_type="solid")
+    
+    # Ajustar ancho de columnas
+    column_widths = {'A': 15, 'B': 60, 'C': 12, 'D': 12, 'E': 15}
+    for col, width in column_widths.items():
+        ws.column_dimensions[col].width = width
+    
+    # Guardar en buffer de memoria en lugar de archivo
+    excel_buffer = BytesIO()
+    wb.save(excel_buffer)
+    excel_buffer.seek(0)
+    
+    return excel_buffer
+                
+    return render_template("upload_pdf.html")
+
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=False)
